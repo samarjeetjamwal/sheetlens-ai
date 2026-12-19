@@ -1,0 +1,6 @@
+{
+  "name": "SheetLens AI",
+  "description": "Multi-sheet Excel analytics and financial intelligence dashboard combining deterministic spreadsheet parsing with executive AI insights.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
