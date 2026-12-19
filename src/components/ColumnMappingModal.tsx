@@ -67,7 +67,7 @@ export function ColumnMappingModal({
   const maxRowIndex = Math.max(0, (rawSource?.matrix.length ?? 1) - 1);
 
   const previewData = useMemo(() => {
-    if (!rawSource) return { headers: [] as string[], rows: [] as unknown[][], mergedRows: 1 };
+    if (!isOpen || !rawSource) return { headers: [] as string[], rows: [] as unknown[][], mergedRows: 1 };
     const safeIdx = Math.max(0, Math.min(currentDraft.headerRowIndex, Math.max(0, rawSource.matrix.length - 1)));
     const { headerRow, mergedHeaderRowsCount } = buildFlattenedHeaderRow(
       rawSource.matrix,
@@ -84,7 +84,7 @@ export function ColumnMappingModal({
       rows: previewRows.map((r) => (r ?? []).slice(0, 12)),
       mergedRows: mergedHeaderRowsCount,
     };
-  }, [rawSource, currentDraft.headerRowIndex]);
+  }, [isOpen, rawSource, currentDraft.headerRowIndex]);
 
   if (!isOpen) return null;
 

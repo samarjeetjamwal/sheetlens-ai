@@ -256,6 +256,18 @@ export function SheetExplorer({
     triggerCsvDownload(`${safeName}.csv`, csv);
   };
 
+  if (!sheet) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-xl p-12 text-center">
+        <FileText className="w-8 h-8 text-slate-300 mx-auto mb-3" aria-hidden="true" />
+        <h3 className="font-display text-base font-semibold text-slate-900">No Worksheet Selected</h3>
+        <p className="mt-1 text-sm text-slate-500">
+          Upload a workbook with at least one readable worksheet to explore rows and columns.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Dynamic Sheet Tabs */}

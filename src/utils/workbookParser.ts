@@ -126,48 +126,61 @@ export function extractWorksheetMatrix(ws: XLSX.WorkSheet): {
   matrix: unknown[][];
   merges: { s: { r: number; c: number }; e: { r: number; c: number } }[];
 } {
-  const ref = ws['!ref'];
-  if (!ref) return { matrix: [], merges: [] };
+  const MAX_ROWS = 20000;
+  const MAX_COLS = 120;
 
-  const range = XLSX.utils.decode_range(ref);
   const merges = (ws['!merges'] ?? []).map((m) => ({
     s: { r: m.s.r, c: m.s.c },
     e: { r: m.e.r, c: m.e.c },
   }));
 
-  const rowCount = Math.min(range.e.r + 1, 20000);
-  const colCount = Math.min(range.e.c + 1, 120);
-  const matrix: unknown[][] = [];
+  // Iterate populated cell keys directly so offset sheets (e.g. B5:E20) and
+  // oversized Excel !ref bounds (e.g. A1:XFD1048576) never misalign or hang.
+  const populatedCells: { r: number; c: number; val: unknown }[] = [];
+  let maxR = -1;
+  let maxC = -1;
 
-  for (let r = 0; r < rowCount; r++) {
-    const rowArr: unknown[] = new Array(colCount).fill(null);
-    for (let c = 0; c < colCount; c++) {
-      const addr = XLSX.utils.encode_cell({ r, c });
-      const cell = ws[addr] as XLSX.CellObject | undefined;
-      if (!cell) continue;
-      // Prefer cached calculated numeric/string value `v`; fallback to formatted text `w`
-      if (cell.v !== undefined && cell.v !== null && cell.v !== '') {
-        rowArr[c] = cell.v;
-      } else if (cell.w !== undefined && cell.w !== null && String(cell.w).trim() !== '') {
-        rowArr[c] = String(cell.w).trim();
+  for (const key of Object.keys(ws)) {
+    if (key.startsWith('!')) continue;
+    const cell = ws[key] as XLSX.CellObject | undefined;
+    if (!cell) continue;
+    let decoded: { r: number; c: number };
+    try {
+      decoded = XLSX.utils.decode_cell(key);
+    } catch {
+      continue;
+    }
+    if (decoded.r < 0 || decoded.c < 0 || decoded.r >= MAX_ROWS || decoded.c >= MAX_COLS) {
+      continue;
+    }
+
+    let val: unknown = null;
+    if (cell.v !== undefined && cell.v !== null && cell.v !== '') {
+      val = cell.v;
+    } else if (cell.w !== undefined && cell.w !== null && String(cell.w).trim() !== '') {
+      val = String(cell.w).trim();
+    } else if (cell.t && cell.t !== 'z') {
+      const formatted = XLSX.utils.format_cell(cell);
+      if (formatted && formatted.trim() !== '') {
+        val = formatted.trim();
       }
     }
-    matrix.push(rowArr);
+
+    if (val === null) continue;
+    populatedCells.push({ r: decoded.r, c: decoded.c, val });
+    if (decoded.r > maxR) maxR = decoded.r;
+    if (decoded.c > maxC) maxC = decoded.c;
   }
 
-  // Fallback check via sheet_to_json(raw: false) for any cells with empty cached `v`
-  const formattedFallback = XLSX.utils.sheet_to_json<unknown[]>(ws, {
-    header: 1,
-    defval: null,
-    raw: false,
-  });
-  for (let r = 0; r < Math.min(matrix.length, formattedFallback.length); r++) {
-    const fRow = formattedFallback[r] ?? [];
-    for (let c = 0; c < Math.min(matrix[r].length, fRow.length); c++) {
-      if ((matrix[r][c] === null || matrix[r][c] === undefined || matrix[r][c] === '') && fRow[c] !== null && fRow[c] !== undefined && String(fRow[c]).trim() !== '') {
-        matrix[r][c] = fRow[c];
-      }
-    }
+  if (maxR < 0 || maxC < 0) {
+    return { matrix: [], merges };
+  }
+
+  const rowCount = maxR + 1;
+  const colCount = maxC + 1;
+  const matrix: unknown[][] = Array.from({ length: rowCount }, () => new Array(colCount).fill(null));
+  for (const entry of populatedCells) {
+    matrix[entry.r][entry.c] = entry.val;
   }
 
   return { matrix, merges };
@@ -183,11 +196,12 @@ export function buildFlattenedHeaderRow(
   merges: { s: { r: number; c: number }; e: { r: number; c: number } }[] = []
 ): { headerRow: string[]; mergedHeaderRowsCount: number } {
   const baseRow = matrix[headerIndex] ?? [];
-  const maxCols = Math.max(
-    baseRow.length,
-    ...merges.filter((m) => m.s.r <= headerIndex && m.e.r >= headerIndex - 1).map((m) => m.e.c + 1),
-    0
-  );
+  let maxCols = baseRow.length;
+  for (const m of merges) {
+    if (m.s.r <= headerIndex && m.e.r >= headerIndex - 1 && m.e.c + 1 > maxCols) {
+      maxCols = Math.min(m.e.c + 1, 200);
+    }
+  }
 
   // Check whether the row immediately above headerIndex contains horizontal group merges
   const groupRowIdx = headerIndex - 1;
@@ -253,7 +267,7 @@ export function buildFlattenedHeaderRow(
  * Detects the real header row by skipping blank rows and merged/banner title rows.
  */
 export function detectHeaderRowIndex(matrix: unknown[][]): { headerIndex: number; skippedTitleRows: string[] } {
-  const scanLimit = Math.min(matrix.length, 15);
+  const scanLimit = Math.min(matrix.length, 40);
   let bestIdx = 0;
   let bestScore = -1;
 
@@ -545,11 +559,27 @@ export function parseSheetFromMatrix(
   }
 
   // Detect text-only notes sheet only when user hasn't forced a custom header row
-  const maxCols = Math.max(...nonBlankRows.map((r) => (r ?? []).filter((c) => c !== null && c !== undefined && String(c).trim() !== '').length));
-  const allCellsFlat = nonBlankRows.flat().filter((c) => c !== null && c !== undefined && String(c).trim() !== '');
-  const numericCellCount = allCellsFlat.filter((c) => parseNumericString(c).value !== null).length;
+  let maxCols = 0;
+  let numericCellCount = 0;
+  for (const r of nonBlankRows) {
+    const row = r ?? [];
+    let count = 0;
+    for (const c of row) {
+      if (c !== null && c !== undefined && String(c).trim() !== '') {
+        count++;
+        if (parseNumericString(c).value !== null) numericCellCount++;
+      }
+    }
+    if (count > maxCols) maxCols = count;
+  }
 
-  if (!override && maxCols <= 2 && numericCellCount === 0 && nonBlankRows.length >= 1) {
+  // Keep genuine 1-column or pure-prose notes sheets as text-only, but avoid
+  // hiding 2-column tables whose values are uncached formulas.
+  const firstRowCount = (nonBlankRows[0] ?? []).filter(
+    (c) => c !== null && c !== undefined && String(c).trim() !== ''
+  ).length;
+  const looksLikeTwoColTable = maxCols === 2 && firstRowCount === 2 && nonBlankRows.length >= 2;
+  if (!override && maxCols <= 2 && numericCellCount === 0 && nonBlankRows.length >= 1 && !looksLikeTwoColTable) {
     const notes = nonBlankRows
       .map((r) => (r ?? []).map((c) => (c === null || c === undefined ? '' : String(c).trim())).filter(Boolean).join(' — '))
       .filter(Boolean);

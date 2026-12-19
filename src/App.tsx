@@ -14,14 +14,15 @@ import {
   Menu,
   X,
 } from 'lucide-react';
-import type {
-  AIAnalysisResult,
-  AnalysisStage,
-  ChatMessage,
-  CurrencyCode,
-  NavTab,
-  ParsedWorkbook,
-  WorkbookMappingConfig,
+import {
+  AIAnalysisResponseSchema,
+  type AIAnalysisResult,
+  type AnalysisStage,
+  type ChatMessage,
+  type CurrencyCode,
+  type NavTab,
+  type ParsedWorkbook,
+  type WorkbookMappingConfig,
 } from './types/workbook';
 import {
   buildCompactPayload,
@@ -121,17 +122,31 @@ export default function App() {
           body: JSON.stringify({ workbook: compactPayload }),
         });
 
-        const data = (await res.json()) as AIAnalysisResult & { error?: string };
+        const rawData: unknown = await res.json();
+        const dataObj =
+          typeof rawData === 'object' && rawData !== null
+            ? (rawData as Record<string, unknown>)
+            : {};
         if (!res.ok) {
           finalAnalysis = buildDeterministicFallbackAnalysis(
             parsed,
-            data.error || 'AI service unavailable; showing deterministic financial calculations.'
+            typeof dataObj.error === 'string' && dataObj.error
+              ? dataObj.error
+              : 'AI service unavailable; showing deterministic financial calculations.'
           );
         } else {
-          finalAnalysis = {
-            ...data,
-            source: 'gemini',
-          };
+          const validated = AIAnalysisResponseSchema.safeParse(rawData);
+          if (!validated.success) {
+            finalAnalysis = buildDeterministicFallbackAnalysis(
+              parsed,
+              'Received an unexpected response from the AI endpoint; showing deterministic financial calculations.'
+            );
+          } else {
+            finalAnalysis = {
+              ...validated.data,
+              source: 'gemini',
+            };
+          }
         }
       } catch {
         finalAnalysis = buildDeterministicFallbackAnalysis(
@@ -142,7 +157,11 @@ export default function App() {
 
       setWorkbook(parsed);
       setAnalysis(finalAnalysis);
-      const firstActiveSheet = parsed.sheets.find((s) => !s.isIgnored) ?? parsed.sheets[0];
+      const firstActiveSheet =
+        parsed.sheets.find((s) => !s.isIgnored && !s.isEmpty && !s.isTextOnly) ??
+        parsed.sheets.find((s) => !s.isIgnored && !s.isEmpty) ??
+        parsed.sheets.find((s) => !s.isIgnored) ??
+        parsed.sheets[0];
       setActiveSheetName(firstActiveSheet?.name ?? '');
       setActiveTab('overview');
       setChatMessages([]);

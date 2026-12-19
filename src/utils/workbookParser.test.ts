@@ -222,3 +222,47 @@ test('sample workbook monthlySeries consolidates into 12 aligned Jan..Dec bucket
   assert.deepEqual(periods, ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']);
   assert.ok(wb.financials.monthlySeries.every((p) => p.revenue > 0 && p.expenses > 0));
 });
+
+test('extractWorksheetMatrix preserves exact coordinates on offset sheets without row/column shifts', () => {
+  const ws: XLSX.WorkSheet = {
+    '!ref': 'B5:E7',
+    B5: { t: 's', v: 'Month' },
+    C5: { t: 's', v: 'Dept' },
+    D5: { t: 's', v: 'Revenue' },
+    E5: { t: 's', v: 'Expense' },
+    B6: { t: 's', v: 'Jan' },
+    C6: { t: 's', v: 'Ops' },
+    D6: { t: 'n', v: 1000 },
+    E6: { t: 'n', v: 400 },
+    B7: { t: 's', v: 'Feb' },
+    C7: { t: 's', v: 'Ops' },
+    D7: { t: 's', v: '', w: '1200' },
+    E7: { t: 'n', v: 500 },
+  };
+  const wbXlsx = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wbXlsx, ws, 'OffsetSheet');
+  const buf = XLSX.write(wbXlsx, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+  const parsed = parseWorkbookBuffer(buf, 'offset.xlsx', buf.byteLength);
+  const sheet = parsed.sheets[0];
+  assert.deepEqual(sheet.headers, ['Month', 'Dept', 'Revenue', 'Expense']);
+  assert.equal(sheet.rowCount, 2);
+  assert.equal(sheet.rows[0]['Revenue'], 1000);
+  assert.equal(sheet.rows[1]['Expense'], 500);
+});
+
+test('detectHeaderRowIndex finds headers deeper than 15 rows down and buildFlattenedHeaderRow handles 150k merges', () => {
+  const deepRows: unknown[][] = [];
+  for (let i = 0; i < 18; i++) deepRows.push([i === 0 ? 'ACME CORPORATE MIS PACK' : '']);
+  deepRows.push(['Month', 'Department', 'Revenue', 'Expense']);
+  deepRows.push(['Jan', 'Sales', 120000, 40000]);
+  deepRows.push(['Feb', 'Sales', 135000, 45000]);
+  const { headerIndex } = detectHeaderRowIndex(deepRows);
+  assert.equal(headerIndex, 18);
+
+  const merges = Array.from({ length: 150000 }, (_, i) => ({
+    s: { r: 0, c: i % 10 },
+    e: { r: 0, c: (i % 10) + 1 },
+  }));
+  const result = buildFlattenedHeaderRow([['A', 'B'], ['C', 'D']], 1, merges);
+  assert.ok(result.headerRow.length >= 2);
+});
